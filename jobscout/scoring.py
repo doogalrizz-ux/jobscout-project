@@ -131,15 +131,14 @@ def score_batch(batch, profile, rubric, model=None, timeout=900):
     if result is None:  # older CLI versions put the JSON in "result"
         m = re.search(r"\{.*\}", out.get("result") or "", re.S)
         result = json.loads(m.group(0)) if m else {}
-    scores = {s["id"]: s for s in result.get("scores", [])}
-    missing = [j["id"] for j in batch if j["id"] not in scores]
-    if missing:
-        raise ScoringError(f"no score returned for {len(missing)} job(s): {missing[:5]}")
-    return scores
+    return {s["id"]: s for s in result.get("scores", [])}  # may leave jobs out; score_jobs retries those
 
 
-def score_jobs(jobs, cfg):
-    """Return (unique jobs with score/reason/flags added, duplicates removed)."""
+def score_jobs(jobs, cfg, on_batch=None):
+    """Return (jobs that got a score/reason/flags, duplicates removed). Jobs that fail twice are left out.
+
+    on_batch(scored) runs after each batch, so finished work survives a later crash.
+    """
     sc = cfg.get("scoring", {})
     rubric = find_rubric(sc.get("skill", "daily-job-match-scoring"), whole_skill=sc.get("whole_skill", False))
     if sc.get("whole_skill"):
@@ -154,15 +153,31 @@ def score_jobs(jobs, cfg):
     for i, j in enumerate(unique):
         j["id"] = f"j{i}"
     size = sc.get("batch_size", 15)
+    scored, error = [], None
     for start in range(0, len(unique), size):
         batch = unique[start:start + size]
-        scores = score_batch(batch, profile, rubric, model=sc.get("model") or None)
-        for j in batch:
-            s = scores[j["id"]]
-            j["score"] = max(0, min(100, int(s["score"])))
-            j["reason"], j["flags"] = s["reason"].strip(), [f.strip() for f in s["flags"] if f.strip()]
-        print(f"  scored {min(start + size, len(unique))}/{len(unique)}")
-    return unique, dupes
+        todo = batch
+        for _ in range(2):  # the first try, then one retry of whatever came back unscored
+            try:
+                scores = score_batch(todo, profile, rubric, model=sc.get("model") or None)
+            except (ScoringError, ValueError, subprocess.TimeoutExpired) as e:
+                print(f"  batch failed: {str(e)[:200]}")
+                error, scores = e, {}
+            for j in todo:
+                if s := scores.get(j["id"]):
+                    j["score"] = max(0, min(100, int(s["score"])))
+                    j["reason"], j["flags"] = s["reason"].strip(), [f.strip() for f in s["flags"] if f.strip()]
+            todo = [j for j in todo if "score" not in j]
+            if not todo:
+                break
+        done = [j for j in batch if "score" in j]
+        scored += done
+        if on_batch:
+            on_batch(done)
+        print(f"  scored {len(scored)}/{len(unique)}" + (f" ({len(todo)} skipped)" if todo else ""))
+    if unique and not scored:
+        raise ScoringError(f"no jobs could be scored: {error}")
+    return scored, dupes
 
 
 # ---------------------------------------------------------------- page (same look as the skill's builder)

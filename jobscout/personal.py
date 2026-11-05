@@ -334,13 +334,15 @@ def score_report(new, cfg, today, data_generated):
         todo = [r for r in unique if r["key"] not in cache]
         if todo:
             print(f"Scoring {len(todo)} job(s) with Claude...")
-            scored, _ = scoring.score_jobs(todo, cfg)
-            for r in scored:
-                cache[r["key"]] = {"score": r["score"], "reason": r["reason"], "flags": r["flags"], "date": today}
-            cache_path.write_text(json.dumps(cache, indent=1, ensure_ascii=False), encoding="utf-8")
+
+            def save(scored):
+                for r in scored:
+                    cache[r["key"]] = {"score": r["score"], "reason": r["reason"], "flags": r["flags"], "date": today}
+                cache_path.write_text(json.dumps(cache, indent=1, ensure_ascii=False), encoding="utf-8")
+            scoring.score_jobs(todo, cfg, on_batch=save)
         for r in unique:
             r.update({k: cache[r["key"]][k] for k in ("score", "reason", "flags")} if r["key"] in cache
-                     else {"score": 0, "reason": "Not scored (over the daily limit).", "flags": ["not_scored"]})
+                     else {"score": 0, "reason": "Not scored (over the daily limit, or scoring failed).", "flags": ["not_scored"]})
         path = OUT / f"scored_{today}.html"
         counts = scoring.write_scored_html(path, unique, dupes, today, stale_notice(data_generated))
         shutil.copy(path, OUT / "latest_scored.html")
