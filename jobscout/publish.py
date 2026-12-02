@@ -2,7 +2,7 @@
 
 Output (in `public/data/`):
     jobs.json         compact index of every US job posted in the last `max_age_days`
-    desc/<file>.json  Workday descriptions, one file per company: {job id: text}. Other boards
+    desc/<file>.json  Workday and Jibe descriptions, one file per company: {job id: text}. Other boards
                       allow browsers to fetch descriptions directly, so those aren't hosted.
 
 State between runs:
@@ -31,7 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / "state" / "details.sqlite"
 FIELDS = ["c", "id", "title", "loc", "remote", "work", "smin", "smax", "posted", "seen", "url", "apply"]
 MAX_DESC = 15_000
-HOSTED_DESC = {"workday"}  # boards whose descriptions browsers can't fetch themselves
+HOSTED_DESC = {"workday", "jibe"}  # boards whose descriptions browsers can't fetch themselves
 
 
 def desc_file(company):

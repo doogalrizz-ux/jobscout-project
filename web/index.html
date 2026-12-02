@@ -213,7 +213,7 @@ footer p { margin: 6px 0; }
 <footer>
   <div class="wrap">
     <p id="stamp"></p>
-    <p>Listings come from companies' public job boards (Greenhouse, Lever, Ashby, Workday, SmartRecruiters). Always apply on the employer's site; JobScout never sees your application.</p>
+    <p>Listings come from companies' public job boards (Greenhouse, Lever, Ashby, Workday, SmartRecruiters, Jibe). Always apply on the employer's site; JobScout never sees your application.</p>
     <p>Free and open source (MIT) · <a href="https://github.com/doogalrizz-ux/jobscout-project">Source on GitHub</a> · Built by <a href="https://datasorcerer.net">Greg Macgowan, the Data Sorcerer</a></p>
   </div>
 </footer>
@@ -416,6 +416,7 @@ function urlsFor(ats, slug, id, host) {
   if (ats === "greenhouse") { const u = `https://job-boards.greenhouse.io/${slug}/jobs/${id}`; return [u, u]; }
   if (ats === "workday") { const u = `https://${host}/${slug.split("/").slice(1).join("/")}${id}`; return [u, u]; }
   if (ats === "smartrecruiters") { const u = `https://jobs.smartrecruiters.com/${slug}/${id}`; return [u, u]; }
+  if (ats === "jibe") return [`https://${slug}/jobs/${id}?lang=en-us`, null];
   return [null, null];
 }
 
@@ -429,7 +430,7 @@ function htmlToText(html) {
 const unescape = s => new DOMParser().parseFromString(s || "", "text/html").documentElement.textContent;
 const getJSON = url => fetch(url).then(r => r.ok ? r.json() : null).catch(() => null);
 
-// Workday descriptions are hosted with the dataset (Workday doesn't allow browser requests);
+// Workday and Jibe descriptions are hosted with the dataset (they don't allow browser requests);
 // the other boards let us fetch a posting's description directly. Keep in sync with sources.fetch_description().
 async function descriptionFor(j) {
   const once = (k, fn) => descCache[k] || (descCache[k] = fn());

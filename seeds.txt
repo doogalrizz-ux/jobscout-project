@@ -1,6 +1,7 @@
 # Hand-picked companies to always poll, on top of what discovery finds (HN + Common Crawl).
 # One per line: "slug" (auto-detects Ashby/Greenhouse/Lever), "ats:slug" (ashby, greenhouse, lever,
-# smartrecruiters), or "workday:tenant.wdN/Site" (from the URL https://tenant.wdN.myworkdayjobs.com/Site).
+# smartrecruiters), "workday:tenant.wdN/Site" (from the URL https://tenant.wdN.myworkdayjobs.com/Site),
+# or "jibe:careers.example.com" (iCIMS/Jibe careers sites that answer /api/jobs).
 # Bad slugs are dropped automatically during discovery, so guesses are fine.
 
 # Data / analytics tooling
@@ -126,3 +127,6 @@ workday:att.wd1/ATTGeneral
 workday:mastercard.wd1/CorporateCareers
 workday:horizonmedia.wd1/CareerOpportunities
 greenhouse:liftoff
+
+# Agencies / marketing
+jibe:careers.publicisgroupe.com

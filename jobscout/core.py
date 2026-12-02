@@ -109,6 +109,8 @@ def default_urls(ats, slug, job_id, host=None):
     if ats == "smartrecruiters":
         u = f"https://jobs.smartrecruiters.com/{slug}/{job_id}"
         return u, u
+    if ats == "jibe":
+        return f"https://{slug}/jobs/{job_id}?lang=en-us", None
     return None, None
 
 

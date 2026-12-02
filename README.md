@@ -14,13 +14,14 @@ filters and saved jobs stay in your own browser.
 ## Where the jobs come from
 
 Companies post their openings through applicant-tracking systems. JobScout reads the public job
-boards of five of them:
+boards of six of them:
 
 | System | Typical employers |
 |---|---|
 | Greenhouse, Ashby, Lever | Startups and growth-stage tech companies |
 | Workday | Large enterprises: telecom, finance, health care, retail, tech |
 | SmartRecruiters | Mid-size and large companies |
+| Jibe (iCIMS) | Large employers with branded careers sites, e.g. Publicis Groupe |
 
 The company list (`registry/companies.json`) is built automatically and refreshed weekly from:
 - links in Hacker News "Who is hiring?" threads

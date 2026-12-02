@@ -4,7 +4,7 @@ Normalized job:
     key, ats, slug, company, id, title, url, apply_url, locations (list[str]), workplace,
     remote_flag, posted (YYYY-MM-DD or None), department, salary_min, salary_max, description
 
-Greenhouse, Ashby and Lever return a whole board (descriptions included) in one call. Workday and
+Greenhouse, Ashby, Lever and Jibe return a whole board (descriptions included) in a call or a few pages. Workday and
 SmartRecruiters list jobs without descriptions, so details are fetched per job only for jobs that
 look US-based, and cached between runs (see `detail_cache`).
 """
@@ -298,8 +298,62 @@ def smartrecruiters(company, ctx):
                    salary_min=detail.get("smin"), salary_max=detail.get("smax"))
 
 
+# ---------------------------------------------------------------- Jibe (iCIMS / Google Talent careers sites)
+# slug is the careers host, e.g. "careers.publicisgroupe.com". The listing includes descriptions,
+# but the API doesn't allow browser requests, so they're hosted with the dataset like Workday's.
+
+_JIBE_WORK_RE = re.compile(r"remote|hybrid|h.brido|on-?site", re.I)
+
+
+def _jibe_list(v):
+    if isinstance(v, list):
+        return v
+    try:  # some sites return Python-repr strings: "['Hybrid']"
+        import ast
+        return ast.literal_eval(v) if isinstance(v, str) and v.startswith("[") else []
+    except (ValueError, SyntaxError):
+        return []
+
+
+def jibe(company, ctx):
+    host = company["slug"]
+    cutoff = (date.today() - timedelta(days=ctx["max_age_days"])).isoformat()
+    deadline = time.monotonic() + ctx.get("board_budget_s", 600)
+    page = 1
+    while time.monotonic() < deadline:
+        data = http_json(f"https://{host}/api/jobs?page={page}&limit=100&country=United%20States"
+                         "&sortBy=posted_date&descending=true", timeout=45) or {}
+        jobs = [j.get("data") or {} for j in data.get("jobs") or []]
+        for d in jobs:
+            posted = iso_day(d.get("posted_date"))
+            if posted and posted < cutoff:
+                return  # newest first, so everything after this is older
+            if not d.get("title") or not d.get("req_id"):
+                continue
+            tags = [t for k in sorted(d) if k.startswith("tags") for t in _jibe_list(d[k])]
+            work = next((t for t in tags if isinstance(t, str) and _JIBE_WORK_RE.fullmatch(t.strip())), "")
+            work = "Hybrid" if re.match(r"h.brido", work, re.I) else work
+            locs = [l.strip() for l in (d.get("full_location") or "").split(";")] or [d.get("short_location") or ""]
+            if (d.get("country_code") or "").upper() == "US" and not any(classify_location([l])[0] for l in locs):
+                locs.append("United States")
+            desc = "\n\n".join(html_to_text(d.get(k)) for k in ("description", "responsibilities", "qualifications")
+                                if d.get(k))
+            yield _job(company,
+                       id=d["req_id"], title=d["title"].strip(),
+                       url=f"https://{host}/jobs/{d.get('slug') or d['req_id']}?lang={d.get('language') or 'en-us'}",
+                       apply_url=d.get("apply_url"),
+                       locations=locs,
+                       workplace=work, remote_flag=work.lower() == "remote",
+                       posted=posted,
+                       department=", ".join(_jibe_list(d.get("tags"))[:1]),
+                       description=desc[:15_000])
+        page += 1
+        if not jobs or (page - 1) * 100 >= (data.get("totalCount") or 0):
+            return
+
+
 ADAPTERS = {"greenhouse": greenhouse, "ashby": ashby, "lever": lever,
-            "workday": workday, "smartrecruiters": smartrecruiters}
+            "workday": workday, "smartrecruiters": smartrecruiters, "jibe": jibe}
 
 
 # ---------------------------------------------------------------- single-job descriptions
@@ -352,6 +406,11 @@ def probe(ats, slug, host=None):
         if not d or not d.get("totalFound"):
             return None  # SmartRecruiters returns an empty 200 for unknown companies
         return d["totalFound"], ((d.get("content") or [{}])[0].get("company") or {}).get("name")
+    if ats == "jibe":
+        d = http_json(f"https://{slug}/api/jobs?page=1&limit=1&country=United%20States")
+        if not d or not d.get("jobs"):
+            return None
+        return d.get("totalCount") or 0, None
     if ats == "workday":
         tenant, site = slug.split("/", 1)
         base = f"https://{host}/wday/cxs/{tenant}/{site}"
