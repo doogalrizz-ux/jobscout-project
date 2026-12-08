@@ -29,14 +29,25 @@ jobs:
       skip: ${{ steps.fresh.outputs.skip }}
     steps:
       - id: fresh
-        name: Skip scheduled runs if today's data is already published
+        name: Skip scheduled runs if fresh data is already published
+        # GitHub can fire scheduled runs many hours late, even after midnight UTC, so "fresh" means
+        # published since 08:00 UTC today or less than 20 hours ago. Comparing calendar dates
+        # let a late evening run pass for the next morning's scan.
         run: |
+          [ "${{ github.event_name }}" = "schedule" ] || exit 0
           url="https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/jobs.json"
-          published=$(curl -fsS "$url" | python3 -c "import json,sys; print(json.load(sys.stdin)['generated'][:10])" || echo none)
-          echo "published: $published, today: $(date -u +%F)"
-          if [ "${{ github.event_name }}" = "schedule" ] && [ "$published" = "$(date -u +%F)" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          fi
+          curl -fsS "$url" > published.json || exit 0
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, sys
+          from datetime import datetime, timedelta, timezone
+          generated = datetime.fromisoformat(json.load(open("published.json"))["generated"])
+          now = datetime.now(timezone.utc)
+          cutoff = now.replace(hour=8, minute=0, second=0, microsecond=0)
+          fresh = generated >= cutoff or now - generated < timedelta(hours=20)
+          print(f"published {generated.isoformat()}, now {now.isoformat()}, fresh={fresh}", file=sys.stderr)
+          if fresh:
+              print("skip=true")
+          EOF
 
   scan:
     needs: check

@@ -19,11 +19,15 @@ async function gh(env, path, init = {}) {
   });
 }
 
+// "Today's data" means published since 08:00 UTC today, not just stamped with today's UTC date:
+// a late GitHub run after midnight UTC (evening in the US) must not count as the morning scan.
 async function publishedToday(env) {
   const res = await fetch(`https://${env.OWNER}.github.io/${env.REPO}/data/jobs.json`, { cf: { cacheTtl: 0 } });
   if (!res.ok) return false;
   const { generated } = await res.json();
-  return new Date(generated).toISOString().slice(0, 10) === new Date().toISOString().slice(0, 10);
+  const cutoff = new Date();
+  cutoff.setUTCHours(8, 0, 0, 0);
+  return new Date(generated) >= cutoff;
 }
 
 async function scanActive(env) {
