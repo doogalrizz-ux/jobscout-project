@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-07",
+ "updated": "2026-12-14",
  "companies": [
   {
    "ats": "ashby",
@@ -9679,6 +9679,11 @@
    "name": "Global Accelerator"
   },
   {
+   "ats": "ashby",
+   "slug": "GDI",
+   "name": "Global Development Incubator (GDI)"
+  },
+  {
    "ats": "greenhouse",
    "slug": "globalfishingwatch",
    "name": "Global Fishing Watch"
@@ -13948,6 +13953,11 @@
    "ats": "greenhouse",
    "slug": "tripactions",
    "name": "Navan"
+  },
+  {
+   "ats": "ashby",
+   "slug": "navi",
+   "name": "Navi AI"
   },
   {
    "ats": "smartrecruiters",
