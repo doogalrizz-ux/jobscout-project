@@ -1,5 +1,5 @@
 {
- "updated": "2026-12-14",
+ "updated": "2026-12-21",
  "companies": [
   {
    "ats": "ashby",
@@ -14139,6 +14139,11 @@
    "name": "New Era Technology PH"
   },
   {
+   "ats": "ashby",
+   "slug": "newlantern",
+   "name": "New Lantern"
+  },
+  {
    "ats": "greenhouse",
    "slug": "newrelic",
    "name": "New Relic"
@@ -26405,6 +26410,7 @@
   "ashby:sample-healthcare",
   "ashby:sauron",
   "ashby:scaler",
+  "ashby:scorecard",
   "ashby:scratchpad",
   "ashby:scribd",
   "ashby:sealed",
