@@ -11,6 +11,8 @@ descriptions so your assistant can rank them against your resume.
 **Use it:** [datasorcerer.net/jobs](https://datasorcerer.net/jobs). Nothing to install, no account. Your
 filters and saved jobs stay in your own browser.
 
+**How it was built:** [read the case study](https://datasorcerer.net/jobs/case-study/).
+
 ## Where the jobs come from
 
 Companies post their openings through applicant-tracking systems. JobScout reads the public job
