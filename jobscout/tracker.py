@@ -51,6 +51,11 @@ def company_names(name):
     return out
 
 
+def exact_company(a, b):
+    """True if the names match in full, ignoring case, spacing, punctuation and legal suffixes."""
+    return bool({"".join(x) for x in company_names(a)} & {"".join(y) for y in company_names(b)})
+
+
 def same_company(a, b):
     """Loose match: same letters ('SampleWorks' / 'Sample Works'), or one name starts with the other
     ('Acme' / 'Acme Robotics'). Short first words must match in full."""

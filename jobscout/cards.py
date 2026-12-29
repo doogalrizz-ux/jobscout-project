@@ -4,6 +4,8 @@ applications, screening questions, and the "Copy tracker row" button."""
 import html
 import json
 
+from .tracker import exact_company
+
 e = html.escape
 STATUS = {"closed": ("closed", "Closed"), "maybe_closed": ("maybe", "May be closed"),
           "unknown": ("unknown", "Couldn't check if still open")}
@@ -61,11 +63,14 @@ def past_html(job, tracker):
     items = []
     for a in apps:
         when = f"{a['day']:%b} {a['day'].day}, {a['day'].year}" if a["day"] else a["date"] or "no date"
-        named = "" if a["company"].lower() == job["company"].lower() else f"{e(a['company'])}: "
+        # "Acme" in the tracker may not be "Acme Robotics", so loose matches say so.
+        named = "" if exact_company(a["company"], job["company"]) else f"{e(a['company'])} (similar name): "
         items.append(f"<li>{named}{e(a['role'] or 'role not recorded')} · {e(when)} · "
                      f"<strong>{e(a['status'] or 'no result yet')}</strong></li>")
-    times = "once" if len(apps) == 1 else f"{len(apps)} times"
-    return f'<div class="past">You applied here {times}:<ul>{"".join(items)}</ul></div>'
+    sure = sum(exact_company(a["company"], job["company"]) for a in apps)
+    head = ("You may have applied here" if not sure else "You applied here once" if sure == 1
+            else f"You applied here {sure} times")
+    return f'<div class="past">{head}:<ul>{"".join(items)}</ul></div>'
 
 
 def questions_html(job):

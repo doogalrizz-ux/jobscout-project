@@ -165,7 +165,7 @@ class TrackerFile(unittest.TestCase):
             scored = personal.score_report([job], [shut], {}, "2026-12-29", stats["data_generated"], t)
         for page in (self.folder / "plain.html", scored):
             text = page.read_text(encoding="utf-8")
-            for piece in ("Copy tracker row", "You applied here 2 times", "Lead Analyst", "Visa?", "May be closed",
+            for piece in ("Copy tracker row", "You applied here once", "Acme Internal (similar name)", "Lead Analyst", "Visa?", "May be closed",
                           "Gone Job", "export.csv"):
                 self.assertIn(piece, text, page.name)
 
