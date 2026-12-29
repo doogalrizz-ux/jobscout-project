@@ -17,6 +17,7 @@ look US-based, and cached between runs (see `detail_cache`).
 
 import re
 import time
+import urllib.error
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
@@ -40,7 +41,8 @@ def _job(company, **fields):
 # ---------------------------------------------------------------- Greenhouse
 
 def greenhouse(company, ctx):
-    data = http_json(f"https://boards-api.greenhouse.io/v1/boards/{company['slug']}/jobs?content=true",
+    data = http_json(f"https://boards-api.greenhouse.io/v1/boards/{company['slug']}/jobs"
+                     "?content=true&pay_transparency=true",
                      timeout=60)
     for j in (data or {}).get("jobs", []):
         work = ""
@@ -49,7 +51,7 @@ def greenhouse(company, ctx):
                 v = m.get("value")
                 work = " ".join(v) if isinstance(v, list) else str(v or "")
         offices = j.get("offices") or []
-        yield _job(company,
+        job = _job(company,
                    id=j["id"], title=(j.get("title") or "").strip(),
                    url=j.get("absolute_url"),
                    locations=[(j.get("location") or {}).get("name") or ""]
@@ -58,6 +60,9 @@ def greenhouse(company, ctx):
                    posted=iso_day(j.get("first_published") or j.get("updated_at")),
                    department=", ".join(d.get("name", "") for d in j.get("departments") or []),
                    description=html_to_text(j.get("content")))
+        if job["salary_max"] is None:
+            job["salary_min"], job["salary_max"], job["salary_varies"] = greenhouse_pay(j, job["locations"])
+        yield job
 
 
 # ---------------------------------------------------------------- Ashby
@@ -301,11 +306,7 @@ def smartrecruiters(company, ctx):
 
     def fetch(job_id):
         d = http_json(f"{base}/{job_id}", timeout=45) or {}
-        sections = (d.get("jobAd") or {}).get("sections") or {}
-        text = "\n\n".join(
-            f"{s.get('title', '')}\n{html_to_text(s.get('text'))}".strip()
-            for k in ("companyDescription", "jobDescription", "qualifications", "additionalInformation")
-            if (s := sections.get(k)) and s.get("text"))
+        text = _smartrecruiters_text(d)
         # Only salary and links are kept; readers fetch SmartRecruiters descriptions directly.
         loc = d.get("location") or {}
         lo, hi, varies = parse_salary(text, [f"{loc.get('city') or ''}, {loc.get('region') or ''}"])
@@ -388,33 +389,114 @@ ADAPTERS = {"greenhouse": greenhouse, "ashby": ashby, "lever": lever,
             "workday": workday, "smartrecruiters": smartrecruiters, "jibe": jibe}
 
 
-# ---------------------------------------------------------------- single-job descriptions
-# The published dataset hosts Workday descriptions only; the others are fetched on demand.
-# Keep in sync with descriptionFor() in web/index.html.
+# ---------------------------------------------------------------- one job, live
+# The published dataset hosts Workday and Jibe descriptions only; the others are fetched on demand.
+# Keep the description parts in sync with descriptionFor() in web/index.html.
 
-def fetch_description(ats, slug, job_id, _ashby_boards={}):
-    if ats == "greenhouse":
-        d = http_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}") or {}
-        return html_to_text(d.get("content"))
-    if ats == "lever":
-        d = http_json(f"https://api.lever.co/v0/postings/{slug}/{job_id}") or {}
-        parts = [d.get("descriptionPlain") or ""]
-        parts += [f"{l.get('text', '')}\n{html_to_text(l.get('content'))}" for l in d.get("lists") or []]
-        parts.append(d.get("additionalPlain") or "")
-        return "\n\n".join(p for p in parts if p).strip()
-    if ats == "ashby":  # no single-job endpoint; fetch the board once per company
-        if slug not in _ashby_boards:
-            board = http_json(f"https://api.ashbyhq.com/posting-api/job-board/{slug}") or {}
-            _ashby_boards[slug] = {j["id"]: j.get("descriptionPlain") or html_to_text(j.get("descriptionHtml"))
-                                   for j in board.get("jobs", [])}
-        return _ashby_boards[slug].get(job_id, "")
-    if ats == "smartrecruiters":
-        d = http_json(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{job_id}") or {}
-        sections = (d.get("jobAd") or {}).get("sections") or {}
-        return "\n\n".join(f"{s.get('title', '')}\n{html_to_text(s.get('text'))}".strip()
-                           for k in ("companyDescription", "jobDescription", "qualifications", "additionalInformation")
-                           if (s := sections.get(k)) and s.get("text"))
-    return ""
+_ROUTINE_FIELDS = {"first_name", "last_name", "preferred_name", "email", "phone", "resume", "resume_text",
+                   "cover_letter", "cover_letter_text", "location", "country"}
+_ROUTINE_RE = re.compile(
+    r"linked ?in|website|portfolio url|github|\b(?:preferred|legal|first|last|middle|full)\b.{0,12}\bname\b|pronouns"
+    r"|how did you (?:hear|find|learn)|where did you hear|referred|referral|\bsms\b|text messages?"
+    r"|\bi (?:consent|verify|certify|acknowledge|understand|agree|confirm)|by (?:submitting|checking|selecting|clicking)"
+    r"|privacy|arbitrat|(?:18|eighteen) years|zip code|postal code|(?:street|mailing|home) address"
+    r"|current (?:employer|company|title|job title)|if (?:yes|other|so|you were)\b.{0,40}(?:explain|list|name|specify|enter)", re.I)
+_ANSWER = {"textarea": "written answer", "input_file": "file upload"}
+
+
+def screening_questions(job):
+    """Required application questions worth knowing before applying: [{label, answer}].
+
+    Contact details, resume, consent boxes and "how did you hear about us" are left out.
+    """
+    out = []
+    for q in job.get("questions") or []:
+        fields, label = q.get("fields") or [{}], re.sub(r"\s+", " ", html_to_text(q.get("label"))).strip()
+        if not q.get("required") or fields[0].get("name") in _ROUTINE_FIELDS or not label or _ROUTINE_RE.search(label):
+            continue
+        choices = [str(v.get("label")) for v in fields[0].get("values") or []]
+        answer = _ANSWER.get(fields[0].get("type"), "")
+        if choices and [c.lower() for c in choices] not in (["yes", "no"], ["no", "yes"]):
+            answer = " / ".join(choices) if len(choices) <= 6 and sum(map(len, choices)) < 160 else f"{len(choices)} choices"
+        out.append({"label": label[:300], "answer": answer})
+    return out
+
+
+def greenhouse_pay(job, locations):
+    """(min, max, varies) from Greenhouse's own pay ranges (US dollars only), by the same rules as pay in text."""
+    parts = []
+    for r in job.get("pay_input_ranges") or []:
+        if r.get("currency_type") != "USD" or not r.get("min_cents") or not r.get("max_cents"):
+            continue
+        title = html_to_text(r.get("title"))
+        hourly = " per hour" if re.search(r"\bhour", f"{title} {html_to_text(r.get('blurb'))}", re.I) else ""
+        parts.append(f"{title}\n${r['min_cents'] / 100:.2f} - ${r['max_cents'] / 100:.2f}{hourly}")
+    return parse_salary("\n\n".join(parts), locations)
+
+
+def _smartrecruiters_text(d):
+    sections = (d.get("jobAd") or {}).get("sections") or {}
+    return "\n\n".join(f"{s.get('title', '')}\n{html_to_text(s.get('text'))}".strip()
+                       for k in ("companyDescription", "jobDescription", "qualifications", "additionalInformation")
+                       if (s := sections.get(k)) and s.get("text"))
+
+
+def fetch_job(ats, slug, job_id, host=None, pacer=None, boards=None):
+    """Look one job up on its own board. Returns a dict with:
+
+    status       "open"; "closed" only when the board clearly says so; "maybe_closed" for Workday's
+                 "permission denied", which removed postings give; "unknown" for anything else
+    description  text, where the board gives it here ("" for Workday and Jibe, which are hosted)
+    questions    required screening questions (Greenhouse)
+    pay          (min, max, varies) from the board's own pay fields (Greenhouse), else None
+
+    Timeouts, refusals and server errors are "unknown", never "closed". boards: a dict that keeps
+    Ashby boards between calls, since Ashby has no single-job lookup.
+    """
+    out = {"status": "unknown", "description": "", "questions": [], "pay": None}
+    try:
+        if ats == "greenhouse":
+            d = http_json(f"https://boards-api.greenhouse.io/v1/boards/{slug}/jobs/{job_id}"
+                          "?questions=true&pay_transparency=true")
+            if d:
+                out.update(description=html_to_text(d.get("content")), questions=screening_questions(d),
+                           pay=greenhouse_pay(d, [(d.get("location") or {}).get("name") or ""]))
+        elif ats == "lever":
+            d = http_json(f"https://api.lever.co/v0/postings/{slug}/{job_id}")
+            if d:
+                parts = [d.get("descriptionPlain") or ""]
+                parts += [f"{l.get('text', '')}\n{html_to_text(l.get('content'))}" for l in d.get("lists") or []]
+                parts.append(d.get("additionalPlain") or "")
+                out["description"] = "\n\n".join(p for p in parts if p).strip()
+        elif ats == "smartrecruiters":
+            d = http_json(f"https://api.smartrecruiters.com/v1/companies/{slug}/postings/{job_id}")
+            if d:
+                out["description"] = _smartrecruiters_text(d)
+                if d.get("active") is False:  # closed postings still load; this is how they're marked
+                    d = None
+        elif ats == "ashby":
+            boards = {} if boards is None else boards
+            if slug not in boards:
+                boards[slug] = http_json(f"https://api.ashbyhq.com/posting-api/job-board/{slug}")
+            if not isinstance((boards[slug] or {}).get("jobs"), list):
+                return out  # the whole board is missing, which says nothing about this job
+            d = next((j for j in boards[slug]["jobs"] if j.get("id") == job_id), None)
+            if d:
+                out["description"] = d.get("descriptionPlain") or html_to_text(d.get("descriptionHtml"))
+        elif ats == "workday":
+            tenant, site = slug.split("/", 1)
+            d = http_json(f"https://{host}/wday/cxs/{tenant}/{site}{job_id}", timeout=15, retries=0, pacer=pacer)
+            if d and not d.get("jobPostingInfo"):
+                return out
+        else:
+            return out  # Jibe has no lookup we've been able to confirm
+        out["status"] = "open" if d else "closed"
+    except urllib.error.HTTPError as err:
+        if ats == "workday" and err.code == 403 and b"permission denied" in err.read(2000):
+            out["status"] = "maybe_closed"
+    except Exception:
+        pass
+    return out
 
 
 # ---------------------------------------------------------------- board validation (for discovery)

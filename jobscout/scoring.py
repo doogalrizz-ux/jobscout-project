@@ -20,6 +20,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import cards
+
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS_DIR = Path.home() / ".claude" / "skills"
 
@@ -224,53 +226,47 @@ button.done { background:var(--strong); border-color:var(--strong); }
 @media (max-width:560px) { .card { flex-direction:column; gap:8px; } .score { text-align:left; } .num { display:inline; margin-right:8px; } }
 """
 
-JS = """
-function fallbackCopy(text) {
-  const ta = document.createElement('textarea');
-  ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
-  document.body.appendChild(ta); ta.select();
-  let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
-  ta.remove(); return ok;
-}
-document.querySelectorAll('button.copy').forEach(btn => btn.addEventListener('click', async () => {
-  const text = JDS[+btn.dataset.i];
-  let ok = false;
-  try { await navigator.clipboard.writeText(text); ok = true; } catch (e) { ok = fallbackCopy(text); }
-  btn.textContent = ok ? 'Copied ✓' : 'Copy failed';
-  btn.classList.toggle('done', ok);
-  setTimeout(() => { btn.textContent = 'Copy full JD'; btn.classList.remove('done'); }, 1800);
-}));
-"""
+JS = cards.JS + "copyButton('button.copy', btn => JDS[+btn.dataset.i]);\n"
 
 
-def write_scored_html(path, jobs, dupes, date_str, stale_html=""):
+def write_scored_html(path, jobs, dupes, date_str, stale_html="", closed=(), footer=""):
+    """closed: jobs that closed since the scan (listed, not scored). Jobs may carry ready-made
+    status_html, extra_html and buttons_html from cards.py."""
     e = html.escape
     jobs = sorted(jobs, key=lambda j: -j["score"])
     counts = {t: 0 for t in LABELS}
-    cards, jds = [], []
+    articles, jds = [], []
     for i, j in enumerate(jobs):
         t = tier(j["score"])
         counts[t] += 1
         jds.append(f"{j['company']} — {j['title']}\nLocation: {j['location']} | Salary: {j['salary_text']} | "
                    f"Posted: {j['posted'] or ''}\nPosting: {j['url']}\nApply: {j['apply_url']}\n\n{j['description']}")
         flags = "".join(f'<span class="flag">{e(f)}</span>' for f in j["flags"])
-        cards.append(f'''<article class="card {t}">
+        articles.append(f'''<article class="card {t}">
   <div class="score"><span class="num">{j['score']}</span><span class="tier">{LABELS[t]}</span></div>
   <div class="body">
     <h2>{e(j['title'])}</h2>
-    <p class="meta"><strong>{e(j['company'])}</strong> · {e(j['location'])} · {e(j['salary_text'])} · posted {e(j['posted'] or '')}</p>
+    <p class="meta"><strong>{e(j['company'])}</strong> · {e(j['location'])} · {e(j['salary_text'])} · posted {e(j['posted'] or '')} {j.get('status_html', '')}</p>
     <p class="reason">{e(j['reason'])}</p>
     <div class="flags">{flags}</div>
+    {j.get('extra_html', '')}
     <div class="actions">
       <button type="button" data-i="{i}" class="copy">Copy full JD</button>
+      {j.get('buttons_html', '')}
       <a class="apply" href="{e(j['apply_url'])}" target="_blank" rel="noopener">Apply ↗</a>
     </div>
   </div>
 </article>''')
-    body = "\n".join(cards) or '<p class="sub">No new matches to score today.</p>'
+    body = "\n".join(articles) or '<p class="sub">No new matches to score today.</p>'
+    if closed:
+        items = "".join(f'<li><a href="{e(j["url"] or "#")}" target="_blank" rel="noopener">{e(j["title"])}</a> · {e(j["company"])}</li>'
+                        for j in closed)
+        body += f'\n<details><summary>Closed since the scan, not scored ({len(closed)})</summary><ul>{items}</ul></details>'
+    if footer:
+        body += f'\n<p class="sub">{e(footer)}</p>'
     page = (f'<!doctype html>\n<html lang="en"><head><meta charset="utf-8">\n'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-            f'<title>Job Matches {date_str}</title>\n<style>{CSS}</style></head>\n<body><main>\n'
+            f'<title>Job Matches {date_str}</title>\n<style>{CSS}{cards.CSS}</style></head>\n<body><main>\n'
             f'<h1>Job Matches — {date_str}</h1>\n'
             f'<p class="sub">{len(jobs)} jobs ({dupes} duplicates removed) · {counts["strong_fit"]} Strong Fit · '
             f'{counts["reach"]} Reach · {counts["skip"]} Skip — best fits first</p>\n{stale_html}\n'

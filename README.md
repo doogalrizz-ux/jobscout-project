@@ -71,6 +71,13 @@ The project also has a personal mode that runs on your own computer. It applies 
 - **an HTML report** of matching jobs you haven't seen yet
 - **a JSON file** of the same jobs with full descriptions, for scoring with an AI assistant
 
+Each new match is checked on the company's own board first. Closed jobs move to their own list, and only
+when the board clearly says so. Greenhouse jobs also show the application's required screening questions.
+
+**Your application tracker:** save a CSV export of it in `private/` (git-ignored) and the report shows
+your past applications to the same company. **Copy tracker row** copies a job as one row in your
+tracker's column order, ready to paste into Google Sheets or Excel. The CSV is only read on your computer.
+
 ```
 python -m jobscout            # write output/latest.html and output/latest.json
 python -m jobscout --open     # same, then open the report

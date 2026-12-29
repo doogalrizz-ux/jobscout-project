@@ -20,9 +20,10 @@ from pathlib import Path
 
 from concurrent.futures import ThreadPoolExecutor
 
-from .core import STATES, default_urls, http_json
+from . import cards, tracker as tracking
+from .core import STATES, Pacer, default_urls, http_json
 from .publish import publish
-from .sources import fetch_description
+from .sources import fetch_job, workday_group
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "config.toml"
@@ -73,8 +74,10 @@ class Filters:
 
     def location(self, job):
         """A short label like 'Chicago · Hybrid' or 'Remote (US)', or None to reject."""
-        if self.local and any(self.local.search(s) and self._in_local_states(s)
-                              for s in job["location"].split(";")):
+        place = next((s.strip() for s in job["location"].split(";")
+                      if self.local and self.local.search(s) and self._in_local_states(s)), None)
+        if place:
+            job["local_place"] = place
             return self.local_label + (f" · {job['work']}" if job["work"] and job["work"] != "Remote" else "")
         if self.allow_remote and job["remote"]:
             return "Remote (US)"
@@ -122,7 +125,7 @@ def rows_to_jobs(index):
         std_url, std_apply = default_urls(ats, slug, r[f["id"]], host)
         url = r[f["url"]] or std_url
         yield {"key": f"{ats}:{slug}:{r[f['id']]}", "id": r[f["id"]], "company": name, "ats": ats,
-               "slug": slug, "desc_file": dfile, "title": r[f["title"]], "location": r[f["loc"]],
+               "slug": slug, "host": host, "desc_file": dfile, "title": r[f["title"]], "location": r[f["loc"]],
                "remote": bool(r[f["remote"]]), "work": r[f["work"]],
                "salary_min": r[f["smin"]], "salary_max": r[f["smax"]],
                "salary_varies": bool(r[f["varies"]]) if "varies" in f else False, "posted": r[f["posted"]],
@@ -130,8 +133,9 @@ def rows_to_jobs(index):
                "apply_url": r[f["apply"]] or (std_apply if not r[f["url"]] else url)}
 
 
-def attach_descriptions(jobs, base):
-    """Workday descriptions come from the dataset's desc/ files; the rest straight from each board."""
+def attach_live_details(jobs, base):
+    """Check each job on its own board: still open? Also adds its description, screening questions and,
+    if none was found before, its pay. Workday and Jibe descriptions come from the dataset's desc/ files."""
     by_file = {}
     for j in jobs:
         if j["desc_file"]:
@@ -147,13 +151,18 @@ def attach_descriptions(jobs, base):
         for j in group:
             j["description"] = descs.get(j["id"], "")
 
+    pacers = {workday_group(j["host"]): Pacer(pause=5, give_up=3) for j in jobs if j["ats"] == "workday"}
+    boards = {}
+
     def live(j):
-        try:
-            j["description"] = fetch_description(j["ats"], j["slug"], j["id"])
-        except Exception:
-            j["description"] = ""
+        pacer = pacers[workday_group(j["host"])] if j["ats"] == "workday" else None
+        found = fetch_job(j["ats"], j["slug"], j["id"], j["host"], pacer, boards)
+        j["live_status"], j["questions"] = found["status"], found["questions"]
+        j["description"] = j.get("description") or found["description"]
+        if j["salary_max"] is None and found["pay"]:
+            j["salary_min"], j["salary_max"], j["salary_varies"] = found["pay"]
     with ThreadPoolExecutor(8) as pool:
-        list(pool.map(live, [j for j in jobs if not j["desc_file"]]))
+        list(pool.map(live, jobs))
 
 
 # ---------------------------------------------------------------- output
@@ -181,7 +190,8 @@ def job_record(job, desc_chars):
         "salary_min": job["salary_min"], "salary_max": job["salary_max"],
         "salary_varies": job["salary_varies"], "posted": job["posted"],
         "url": job["url"], "apply_url": job["apply_url"],
-        "source": job["ats"], "description": d[:desc_chars] if desc_chars else d,
+        "source": job["ats"], "live_status": job.get("live_status", "unknown"),
+        "screening_questions": job.get("questions", []), "description": d[:desc_chars] if desc_chars else d,
     }
 
 
@@ -201,18 +211,20 @@ h1{font-size:22px;margin:0 0 4px}h2{font-size:16px;margin:28px 0 10px}
 .stale{background:#fff4d6;color:#6b4a00;border:1px solid #e8c766;border-radius:6px;padding:8px 12px;font-size:14px}
 @media (prefers-color-scheme:dark){.stale{background:#3a2f12;color:#f3d98b;border-color:#6b5520}}
 details summary{cursor:pointer;color:var(--muted)}footer{color:var(--muted);font-size:12px;margin-top:32px}
+.job .track{margin-top:6px;font:inherit;font-size:12px;padding:2px 8px;border:1px solid var(--line);border-radius:5px;background:var(--chip);color:var(--fg);cursor:pointer}
 @media (max-width:600px){.job{grid-template-columns:1fr}.right{text-align:left}}
 """
 
 
-def job_html(job):
+def job_html(job, tracker):
     e = html.escape
     posted = datetime.fromisoformat(job["posted"]).strftime("%b %d") if job["posted"] else ""
     chips = "".join(f'<span class="chip">{e(c)}</span>' for c in (job["level"], job["loc_label"]) if c)
     search = e(f'{job["company"]} {job["title"]} {job["loc_label"]}'.lower())
     return (f'<div class="job" data-s="{search}"><div><a href="{e(job["url"] or "#")}" target="_blank">{e(job["title"])}</a>'
             f'<div><span class="co">{e(job["company"])}</span> <span class="meta">· {e(job["location"][:120])}</span></div>'
-            f'<div>{chips}</div></div>'
+            f'<div>{chips}{cards.status_html(job)}</div>{cards.past_html(job, tracker)}{cards.questions_html(job)}'
+            f'{cards.track_button(job, tracker)}</div>'
             f'<div class="right"><div class="money">{e(salary_label(job))}</div><div class="meta">{e(posted)}</div>'
             f'<div class="meta">{e(job["ats"])}</div></div></div>')
 
@@ -225,24 +237,33 @@ def stale_notice(data_generated):
             'so "new" only covers what was already known. Run the report again once today\'s scan is up.</p>')
 
 
-def write_html(path, new, still_open, stats):
+def closed_section(closed, tracker):
+    if not closed:
+        return ""
+    return (f'<details><summary>Closed since the scan ({len(closed)})</summary>'
+            + "\n".join(job_html(j, tracker) for j in closed) + "</details>")
+
+
+def write_html(path, new, closed, still_open, stats, tracker):
     today = date.today().strftime("%A, %B %d, %Y")
-    body = "\n".join(job_html(j) for j in new) or '<p class="sub">No new matches today.</p>'
-    older = "\n".join(job_html(j) for j in still_open)
+    body = "\n".join(job_html(j, tracker) for j in new) or '<p class="sub">No new matches today.</p>'
+    older = "\n".join(job_html(j, tracker) for j in still_open)
     data_time = datetime.fromisoformat(stats["data_generated"]).astimezone()
     data_label = f"Job data from {data_time.strftime('%a %b %d, %I:%M %p').replace(' 0', ' ')}"
     stale = stale_notice(stats["data_generated"])
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>JobScout {date.today().isoformat()}</title>
-<style>{PAGE_CSS}</style></head><body><main>
+<style>{PAGE_CSS}{cards.CSS}</style></head><body><main>
 <h1>JobScout · {len(new)} new matches</h1>
 <div class="sub">{today} · {data_label} · {stats['companies']:,} companies · {stats['scanned']:,} US jobs · {stats['matched']} match your filters</div>
 {stale}
 <input class="filter" id="q" placeholder="Filter by company, title, location…" autofocus>
 <h2>New today ({len(new)})</h2>{body}
-<details><summary>Older matches, still open ({len(still_open)})</summary>{older}</details>
-<footer>Generated by JobScout.</footer>
+{closed_section(closed, tracker)}
+<details><summary>Older matches (not rechecked) ({len(still_open)})</summary>{older}</details>
+<footer>{html.escape(tracker.note)} Generated by JobScout.</footer>
 </main><script>
+{cards.JS}
 document.getElementById('q').addEventListener('input',e=>{{const q=e.target.value.toLowerCase();
 document.querySelectorAll('.job').forEach(el=>el.style.display=el.dataset.s.includes(q)?'':'none')}});
 </script></body></html>"""
@@ -294,7 +315,13 @@ def run(open_report=False):
     for lst in (new, still_open):
         lst.sort(key=lambda j: j["posted"] or "", reverse=True)
 
-    attach_descriptions(new, base)
+    attach_live_details(new, base)
+    low = [j for j in new if not filters.salary_ok(j)]  # pay found just now, at or below the floor
+    if low:
+        print(f"  dropped {len(low)} job(s) whose listed pay is below your floor")
+    closed = [j for j in new if j["live_status"] == "closed" and j not in low]
+    new = [j for j in new if j["live_status"] != "closed" and j not in low]
+    tracker = tracking.load(ROOT / "private")
     OUT.mkdir(exist_ok=True)
     stats = {"companies": len(index["companies"]), "scanned": len(all_jobs), "matched": len(matched),
              "data_generated": index["generated"]}
@@ -307,11 +334,12 @@ def run(open_report=False):
     }
     for name in (f"jobs_{today}", "latest"):
         (OUT / f"{name}.json").write_text(json.dumps(payload, indent=1, ensure_ascii=False), encoding="utf-8")
-        write_html(OUT / f"{name}.html", new, still_open, stats)
-    print(f"Done: {len(all_jobs):,} US jobs, {len(matched)} match, {len(new)} new.")
+        write_html(OUT / f"{name}.html", new, closed, still_open, stats, tracker)
+    print(f"Done: {len(all_jobs):,} US jobs, {len(matched)} match, {len(new)} new, {len(closed)} already closed.")
+    print(f"  {tracker.note}")
     report = OUT / "latest.html"
     if cfg.get("scoring", {}).get("enabled"):
-        report = score_report(new, cfg, today, stats["data_generated"]) or report
+        report = score_report(new, closed, cfg, today, stats["data_generated"], tracker) or report
     print(f"  {report}")
     if open_report:
         webbrowser.open(report.as_uri())
@@ -324,7 +352,7 @@ def salary_text(job):
     return f"${(hi or lo):,.0f}" if (hi or lo) else "Salary not listed"
 
 
-def score_report(new, cfg, today, data_generated):
+def score_report(new, closed, cfg, today, data_generated, tracker):
     """Optional AI-scored page (see scoring.py). Returns its path, or None to fall back to the plain report."""
     from . import scoring
     cache_path = OUT / "scores_cache.json"  # scores by job key, so same-day reruns don't rescore
@@ -334,7 +362,10 @@ def score_report(new, cfg, today, data_generated):
         cache = {}
     records = [{"key": j["key"], "company": j["company"], "title": j["title"], "location": j["loc_label"],
                 "listed_location": j["location"], "salary_text": salary_text(j), "posted": j["posted"],
-                "url": j["url"], "apply_url": j["apply_url"] or j["url"], "description": j.get("description", "")} for j in new]
+                "url": j["url"], "apply_url": j["apply_url"] or j["url"], "description": j.get("description", ""),
+                # for the page only; the scoring prompt never includes these
+                "status_html": cards.status_html(j), "buttons_html": cards.track_button(j, tracker),
+                "extra_html": cards.past_html(j, tracker) + cards.questions_html(j)} for j in new]
     try:
         unique, dupes = scoring.dedupe(records)
         todo = [r for r in unique if r["key"] not in cache]
@@ -350,7 +381,8 @@ def score_report(new, cfg, today, data_generated):
             r.update({k: cache[r["key"]][k] for k in ("score", "reason", "flags")} if r["key"] in cache
                      else {"score": 0, "reason": "Not scored (over the daily limit, or scoring failed).", "flags": ["not_scored"]})
         path = OUT / f"scored_{today}.html"
-        counts = scoring.write_scored_html(path, unique, dupes, today, stale_notice(data_generated))
+        counts = scoring.write_scored_html(path, unique, dupes, today, stale_notice(data_generated),
+                                           closed=closed, footer=tracker.note)
         shutil.copy(path, OUT / "latest_scored.html")
         print(f"Scored: {counts['strong_fit']} Strong Fit, {counts['reach']} Reach, {counts['skip']} Skip")
         return OUT / "latest_scored.html"
