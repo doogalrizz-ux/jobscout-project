@@ -54,9 +54,6 @@ jobs:
     if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 300
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -107,5 +104,22 @@ jobs:
       - uses: actions/upload-pages-artifact@v5
         with:
           path: public
-      - id: deploy
+
+  # Its own job, so "Re-run failed jobs" repeats only this and not the whole scan
+  deploy:
+    needs: scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.first.outputs.page_url || steps.second.outputs.page_url }}
+    steps:
+      - id: first
+        uses: actions/deploy-pages@v5
+        continue-on-error: true
+      # GitHub sometimes can't find the upload right after confirming it, so wait and try once more
+      - if: steps.first.outcome == 'failure'
+        run: sleep 90
+      - id: second
+        if: steps.first.outcome == 'failure'
         uses: actions/deploy-pages@v5
