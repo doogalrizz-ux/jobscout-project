@@ -110,7 +110,7 @@ def load_dataset(cfg):
         except Exception as e:
             print(f"Published data unavailable ({e}); falling back to a local scan")
     print("Running a full local scan (this can take a while)...")
-    index = publish(LOCAL_PUBLIC)
+    index = publish(LOCAL_PUBLIC, guard=False)
     return index, LOCAL_PUBLIC / "data"
 
 
@@ -124,7 +124,8 @@ def rows_to_jobs(index):
         yield {"key": f"{ats}:{slug}:{r[f['id']]}", "id": r[f["id"]], "company": name, "ats": ats,
                "slug": slug, "desc_file": dfile, "title": r[f["title"]], "location": r[f["loc"]],
                "remote": bool(r[f["remote"]]), "work": r[f["work"]],
-               "salary_min": r[f["smin"]], "salary_max": r[f["smax"]], "posted": r[f["posted"]],
+               "salary_min": r[f["smin"]], "salary_max": r[f["smax"]],
+               "salary_varies": bool(r[f["varies"]]) if "varies" in f else False, "posted": r[f["posted"]],
                "seen": r[f["seen"]], "url": url,
                "apply_url": r[f["apply"]] or (std_apply if not r[f["url"]] else url)}
 
@@ -157,6 +158,9 @@ def attach_descriptions(jobs, base):
 
 # ---------------------------------------------------------------- output
 
+VARIES = " (varies by location or level)"
+
+
 def fmt_money(v):
     return f"${v / 1000:.0f}K" if v else ""
 
@@ -165,7 +169,8 @@ def salary_label(job):
     lo, hi = job["salary_min"], job["salary_max"]
     if hi is None:
         return ""
-    return f"{fmt_money(lo)}–{fmt_money(hi)}" if lo and lo != hi else fmt_money(hi)
+    label = f"{fmt_money(lo)}–{fmt_money(hi)}" if lo and lo != hi else fmt_money(hi)
+    return label + (VARIES if job["salary_varies"] else "")
 
 
 def job_record(job, desc_chars):
@@ -173,7 +178,8 @@ def job_record(job, desc_chars):
     return {
         "key": job["key"], "company": job["company"], "title": job["title"], "level": job["level"],
         "location": job["loc_label"], "locations_raw": job["location"],
-        "salary_min": job["salary_min"], "salary_max": job["salary_max"], "posted": job["posted"],
+        "salary_min": job["salary_min"], "salary_max": job["salary_max"],
+        "salary_varies": job["salary_varies"], "posted": job["posted"],
         "url": job["url"], "apply_url": job["apply_url"],
         "source": job["ats"], "description": d[:desc_chars] if desc_chars else d,
     }
@@ -314,7 +320,7 @@ def run(open_report=False):
 def salary_text(job):
     lo, hi = job["salary_min"], job["salary_max"]
     if lo and hi and lo != hi:
-        return f"${lo:,.0f} – ${hi:,.0f}"
+        return f"${lo:,.0f} – ${hi:,.0f}" + (VARIES if job["salary_varies"] else "")
     return f"${(hi or lo):,.0f}" if (hi or lo) else "Salary not listed"
 
 

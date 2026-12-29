@@ -36,7 +36,10 @@ def main():
 
     args = ap.parse_args()
     if args.cmd == "publish":
-        publish.publish(args.out_dir, prev_url=args.prev_url, max_age_days=args.max_age_days, limit=args.limit)
+        try:
+            publish.publish(args.out_dir, prev_url=args.prev_url, max_age_days=args.max_age_days, limit=args.limit)
+        except publish.TooManyFailures as e:
+            raise SystemExit(f"Not publishing: {e}")
     elif args.cmd == "site":
         page = (publish.ROOT / "web" / "index.html").read_text(encoding="utf-8")
         marker = "<script>\n  // Where the daily dataset lives."

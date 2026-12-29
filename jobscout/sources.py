@@ -2,7 +2,13 @@
 
 Normalized job:
     key, ats, slug, company, id, title, url, apply_url, locations (list[str]), workplace,
-    remote_flag, posted (YYYY-MM-DD or None), department, salary_min, salary_max, description
+    remote_flag, posted (YYYY-MM-DD or None), department, salary_min, salary_max,
+    salary_varies (several ranges listed; this is the highest), description
+
+An adapter raises when a board can't be read. When it could only read part of one, it says so in the
+board's own ctx, so publish.py can keep yesterday's copy of what's missing:
+    ctx["missing"]    set of job ids that are listed but whose details couldn't be fetched
+    ctx["truncated"]  True if the listing itself was cut short
 
 Greenhouse, Ashby, Lever and Jibe return a whole board (descriptions included) in a call or a few pages. Workday and
 SmartRecruiters list jobs without descriptions, so details are fetched per job only for jobs that
@@ -14,20 +20,20 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
-from .core import (classify_location, clearly_non_us, html_to_text, http_json, iso_day,
-                   parse_salary_text, pretty_slug)
+from .core import (Pacer, Refused, classify_location, clearly_non_us, html_to_text, http_json, iso_day,
+                   parse_salary, pretty_slug)
 
 
 def _job(company, **fields):
     job = {"ats": company["ats"], "slug": company["slug"], "company": company["name"],
            "apply_url": None, "locations": [], "workplace": "", "remote_flag": False, "posted": None,
-           "department": "", "salary_min": None, "salary_max": None, "description": ""}
+           "department": "", "salary_min": None, "salary_max": None, "salary_varies": False, "description": ""}
     job.update(fields)
     job["id"] = str(job["id"])
     job["key"] = f"{company['ats']}:{company['slug']}:{job['id']}"
     job["locations"] = [l.strip() for l in dict.fromkeys(job["locations"]) if l and l.strip()]
     if job["salary_max"] is None:
-        job["salary_min"], job["salary_max"] = parse_salary_text(job["description"])
+        job["salary_min"], job["salary_max"], job["salary_varies"] = parse_salary(job["description"], job["locations"])
     return job
 
 
@@ -131,6 +137,20 @@ _US_NAME_RE = re.compile(r"(united states( of america)?|usa?)$", re.I)
 _WORKDAY_OLD_PAGES = 30
 
 
+def workday_group(host):
+    """The server group a Workday board lives on: "nvidia.wd5.myworkdayjobs.com" -> "wd5"."""
+    return host.split(".")[1]
+
+
+def make_pacers(companies):
+    """One request pacer per Workday server group. Workday turns away clients that ask too fast."""
+    return {workday_group(c["host"]): Pacer() for c in companies if c["ats"] == "workday"}
+
+
+def _workday_pacer(company, ctx):
+    return ctx.get("pacers", {}).get(workday_group(company["host"]))
+
+
 def _workday_us_facet(facets, param=None):
     """The filter for US jobs, e.g. {"locationCountry": [id]}; None if the board has no country filter."""
     for f in facets or []:
@@ -145,12 +165,15 @@ def _workday_us_facet(facets, param=None):
     return None
 
 
-def _workday_listing(base, applied, ctx, deadline):
+def _workday_listing(base, applied, ctx, deadline, pacer=None):
     """Yield (posting, age) for recent jobs in one listing, stopping after a long run of old pages."""
     seen, offset, page_size, old_pages = set(), 0, 20, 0
-    while offset < ctx["workday_max_jobs"] and time.monotonic() < deadline:
+    while offset < ctx["workday_max_jobs"]:
+        if time.monotonic() > deadline:
+            ctx["truncated"] = True
+            return
         data = http_json(f"{base}/jobs", body={"appliedFacets": applied, "limit": page_size,
-                                               "offset": offset, "searchText": ""}, timeout=45)
+                                               "offset": offset, "searchText": ""}, timeout=45, pacer=pacer)
         postings = (data or {}).get("jobPostings") or []
         paths = {p.get("externalPath") for p in postings}
         if paths <= seen:
@@ -198,15 +221,20 @@ def workday(company, ctx):
     tenant, site = company["slug"].split("/", 1)
     base = f"https://{company['host']}/wday/cxs/{tenant}/{site}"
     today = date.today()
-    deadline = time.monotonic() + ctx.get("board_budget_s", 600)
+    pacer = _workday_pacer(company, ctx)
+    now, stop = time.monotonic(), ctx.get("workday_stop", float("inf"))
+    if now > stop:
+        raise Refused("no time left for this Workday board")
+    deadline = min(now + ctx.get("board_budget_s", 600), stop)
 
     # 1. Page through the listing for postings newer than max_age_days. The US filter reaches jobs that
     # a global board's 2,000-result limit hides; the full list keeps US jobs the filter leaves out.
-    first = http_json(f"{base}/jobs", body={"appliedFacets": {}, "limit": 1, "offset": 0, "searchText": ""}, timeout=45)
+    first = http_json(f"{base}/jobs", body={"appliedFacets": {}, "limit": 1, "offset": 0, "searchText": ""},
+                      timeout=45, pacer=pacer)
     us_facet = _workday_us_facet((first or {}).get("facets"))
     listed, seen = [], set()
     for applied in ([us_facet] if us_facet else []) + [{}]:
-        for p, age in _workday_listing(base, applied, ctx, deadline):
+        for p, age in _workday_listing(base, applied, ctx, deadline, pacer):
             path, loc_text = p.get("externalPath"), p.get("locationsText") or ""
             if not path or not p.get("title") or path in seen:
                 continue
@@ -218,7 +246,7 @@ def workday(company, ctx):
 
     # 2. Details (description, all locations, exact date) for jobs we haven't seen before.
     def fetch(path):
-        info = (http_json(f"{base}{path}", timeout=45) or {}).get("jobPostingInfo") or {}
+        info = (http_json(f"{base}{path}", timeout=45, pacer=pacer) or {}).get("jobPostingInfo") or {}
         extra, country = info.get("additionalLocations"), (info.get("country") or {}).get("descriptor") or ""
         abroad = country and country != "United States of America" and not extra
         return {
@@ -235,6 +263,7 @@ def workday(company, ctx):
     for p, age, key in listed:
         detail = ctx["detail_cache"].get(key)
         if detail is None:
+            ctx.setdefault("missing", set()).add(p["externalPath"])
             continue
         locs = [l for l in detail["locations"] if l] or [p.get("locationsText") or ""]
         if detail["country"] not in ("", "United States of America") and len(locs) == 1:
@@ -258,14 +287,14 @@ def smartrecruiters(company, ctx):
     cutoff = (date.today() - timedelta(days=ctx["max_age_days"])).isoformat()
     deadline = time.monotonic() + ctx.get("board_budget_s", 600)
 
-    listed, offset = [], 0
+    listed, offset = [], 0  # cache keys say "2" because parsed salaries are cached: raise it when parsing changes
     while True:
         data = http_json(f"{base}?limit=100&offset={offset}", timeout=45) or {}
         content = data.get("content") or []
         for p in content:
             posted = iso_day(p.get("releasedDate"))
             if ((p.get("location") or {}).get("country") or "").lower() == "us" and not (posted and posted < cutoff):
-                listed.append((p, posted, f"smartrecruiters:{company['slug']}:{p['id']}"))
+                listed.append((p, posted, f"smartrecruiters2:{company['slug']}:{p['id']}"))
         offset += len(content)
         if not content or offset >= data.get("totalFound", 0):
             break
@@ -278,8 +307,9 @@ def smartrecruiters(company, ctx):
             for k in ("companyDescription", "jobDescription", "qualifications", "additionalInformation")
             if (s := sections.get(k)) and s.get("text"))
         # Only salary and links are kept; readers fetch SmartRecruiters descriptions directly.
-        lo, hi = parse_salary_text(text)
-        return {"url": d.get("postingUrl"), "apply_url": d.get("applyUrl"), "smin": lo, "smax": hi}
+        loc = d.get("location") or {}
+        lo, hi, varies = parse_salary(text, [f"{loc.get('city') or ''}, {loc.get('region') or ''}"])
+        return {"url": d.get("postingUrl"), "apply_url": d.get("applyUrl"), "smin": lo, "smax": hi, "varies": varies}
     _fill_details({key: p["id"] for p, _, key in listed}, fetch, ctx, deadline)
 
     for p, posted, key in listed:
@@ -295,7 +325,8 @@ def smartrecruiters(company, ctx):
                    workplace="Remote" if remote else "", remote_flag=remote,
                    posted=posted,
                    department=(p.get("department") or {}).get("label") or "",
-                   salary_min=detail.get("smin"), salary_max=detail.get("smax"))
+                   salary_min=detail.get("smin"), salary_max=detail.get("smax"),
+                   salary_varies=detail.get("varies", False))
 
 
 # ---------------------------------------------------------------- Jibe (iCIMS / Google Talent careers sites)
@@ -350,6 +381,7 @@ def jibe(company, ctx):
         page += 1
         if not jobs or (page - 1) * 100 >= (data.get("totalCount") or 0):
             return
+    ctx["truncated"] = True
 
 
 ADAPTERS = {"greenhouse": greenhouse, "ashby": ashby, "lever": lever,

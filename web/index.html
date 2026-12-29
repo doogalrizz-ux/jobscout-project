@@ -328,7 +328,7 @@ async function load() {
     const url = r[f.url] || stdUrl;
     return { key: ats + ":" + slug + ":" + r[f.id], id: r[f.id], company: name, ats, slug, file,
       title: r[f.title], loc: r[f.loc] || "", remote: !!r[f.remote], work: r[f.work] || "",
-      smin: r[f.smin], smax: r[f.smax], posted: r[f.posted], seen: r[f.seen], url,
+      smin: r[f.smin], smax: r[f.smax], varies: !!r[f.varies], posted: r[f.posted], seen: r[f.seen], url,
       apply: r[f.apply] || (r[f.url] ? url : stdApply) };
   });
   const gen = new Date(META.generated);
@@ -384,7 +384,7 @@ function card(j) {
       <div><span class="co">${esc(j.company)}</span> <span class="meta">· ${esc(j.loc.length > 110 ? j.loc.slice(0, 110) + "…" : j.loc)}</span></div>
       <div>${pills}</div>
     </div>
-    <div class="side"><div class="money">${esc(pay)}</div><div class="meta">${esc(fmtDate(j.posted || j.seen))}</div></div>
+    <div class="side"><div class="money">${esc(pay)}</div>${pay && j.varies ? '<div class="meta">varies by location or level</div>' : ""}<div class="meta">${esc(fmtDate(j.posted || j.seen))}</div></div>
     <div class="actions">
       <a class="btn small primary" href="${esc(j.apply)}" target="_blank" rel="noopener">Apply ↗</a>
       <button class="btn small" data-act="desc" type="button" aria-expanded="false">Show description</button>
@@ -542,7 +542,7 @@ $("export").addEventListener("click", async () => {
   const btn = $("export"); btn.disabled = true; btn.textContent = "Preparing…";
   const jobs = await Promise.all(list.map(async j => ({
     company: j.company, title: j.title, location: j.loc, remote: j.remote, work_type: j.work,
-    salary_min: j.smin, salary_max: j.smax, posted: j.posted, url: j.url, apply_url: j.apply,
+    salary_min: j.smin, salary_max: j.smax, salary_varies: j.varies, posted: j.posted, url: j.url, apply_url: j.apply,
     description: await descriptionFor(j) })));
   const blob = new Blob([JSON.stringify({ exported: new Date().toISOString(), source: "JobScout",
     filters: { roles: S.roles, keywords: S.kw, levels: S.levels, remote: S.remote, places: S.places,

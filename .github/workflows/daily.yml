@@ -65,10 +65,10 @@ jobs:
           python-version: "3.12"
 
       # Workday/SmartRecruiters job details, so each job is fetched only once
-      - uses: actions/cache@v6
+      - uses: actions/cache/restore@v6
         with:
           path: state
-          key: details-${{ github.run_id }}
+          key: details-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: details-
 
       # Mondays: quick refresh from HN + seeds.txt. On request: full refresh including Common Crawl.
@@ -88,11 +88,20 @@ jobs:
           fi
 
       - name: Scan boards and build dataset
+        id: scan
+        timeout-minutes: 240   # below the job's limit, so there's time left to save the details
         run: |
           python -m jobscout publish public \
             --prev-url "https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/data/jobs.json"
           cp web/index.html public/index.html
           du -sh public/data
+
+      # Even when the scan fails or times out, so the next run doesn't fetch the same details again
+      - uses: actions/cache/save@v6
+        if: always() && steps.scan.outcome != 'skipped' && hashFiles('state/details.sqlite') != ''
+        with:
+          path: state
+          key: details-${{ github.run_id }}-${{ github.run_attempt }}
 
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

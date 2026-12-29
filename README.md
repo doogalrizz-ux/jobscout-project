@@ -3,7 +3,7 @@
 **Fresh job leads every morning, straight from company career sites. Free and open source.**
 
 JobScout checks the public job boards of thousands of companies every day, keeps the US jobs posted
-in the last 30 days, and publishes them as a searchable page. Filter by role, level, location and
+in the last 14 days, and publishes them as a searchable page. Filter by role, level, location and
 salary, apply directly on the employer's site, and copy any job description with one click. If you
 use ChatGPT or Claude in your job search, *Export for AI* downloads your matches with full
 descriptions so your assistant can rank them against your resume.
